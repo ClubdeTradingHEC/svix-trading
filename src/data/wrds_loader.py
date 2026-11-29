@@ -30,6 +30,10 @@ _OPTIONMETRICS_COLUMN_MAP = {
 _MIN_VOLUME = 10
 _MIN_OPEN_INTEREST = 10
 
+# Wider maturity window used when the target cannot be bracketed in target +/- 15 days.
+_FALLBACK_MIN_MATURITY = 7
+_FALLBACK_EXTRA_DAYS = 35
+
 # Day-count convention used to convert maturities in days into years.
 _DAYS_PER_YEAR = 365.0
 
@@ -267,7 +271,10 @@ class WRDSOptionLoader:
         Required by the Analytics module for constant-maturity interpolation (e.g., 30-day VIX).
 
         Steps:
-        1. Query the surface between target_days - 15 and target_days + 15.
+        1. Query the surface between target_days - 15 and target_days + 15. If the target cannot be bracketed
+           in that window (sparse expiries, e.g. before daily SPXW expiries), retry on a wider window from
+           _FALLBACK_MIN_MATURITY to target_days + _FALLBACK_EXTRA_DAYS (the historical VIX methodology also
+           excludes expiries under 7 days).
         2. Keep one settlement series per expiry (_select_settlement_series).
         3. Clean the data (_apply_quantitative_filters).
         4. Identify T1 (longest maturity < target_days) and T2 (shortest maturity >= target_days)
@@ -285,16 +292,25 @@ class WRDSOptionLoader:
         Raises:
             ValueError: If no options are available or the target maturity cannot be bracketed.
         """
-        raw = self._query_raw_surface(date, max(1, target_days - 15), target_days + 15)
-        if raw.empty:
-            raise ValueError(f"No SPX options found on {pd.Timestamp(date).date()}.")
-
-        clean = self._apply_quantitative_filters(self._select_settlement_series(raw))
-
-        maturities = sorted(clean["maturity_days"].unique())
-        below = [m for m in maturities if m < target_days]
-        above = [m for m in maturities if m >= target_days]
-        if not below or not above:
+        windows = [
+            (max(1, target_days - 15), target_days + 15),
+            (_FALLBACK_MIN_MATURITY, target_days + _FALLBACK_EXTRA_DAYS),
+        ]
+        found_options, maturities = False, []
+        for min_maturity, max_maturity in windows:
+            raw = self._query_raw_surface(date, min_maturity, max_maturity)
+            if raw.empty:
+                continue
+            found_options = True
+            clean = self._apply_quantitative_filters(self._select_settlement_series(raw))
+            maturities = sorted(clean["maturity_days"].unique())
+            below = [m for m in maturities if m < target_days]
+            above = [m for m in maturities if m >= target_days]
+            if below and above:
+                break
+        else:
+            if not found_options:
+                raise ValueError(f"No SPX options found on {pd.Timestamp(date).date()}.")
             raise ValueError(
                 f"Cannot bracket a {target_days}-day maturity on {pd.Timestamp(date).date()}: "
                 f"available maturities are {maturities}."
