@@ -14,7 +14,7 @@ from src.core.schemas import TradeSignal, VolatilityMetrics
 class SignalGenerator:
     """
     Translates historical volatility contracts into bounded Delta-One asset allocations.
-    For Sprint 1, the model exclusively evaluates the theoretical equity premium bound.
+    The model combines a rolling SVIX Z-score trigger with the theoretical equity premium bound.
     """
 
     def _derive_target_weight(self, svix_annualized: float) -> float:
@@ -55,6 +55,21 @@ class SignalGenerator:
         # 5. Instantiate a TradeSignal for each date and append it to the results list.
 
         df = pd.DataFrame([vars(metrics) for metrics in metrics_history])
+
+        if df.empty:
+            return []
+
+        df = df.sort_values("date").reset_index(drop=True)
+
+        # Causal rolling Z-score over 63 trading observations
+        svix = df["svix_annualized"]
+        rolling_mean = svix.rolling(window=63).mean()
+        rolling_std = svix.rolling(window=63).std()
+        z_score = (svix - rolling_mean) / rolling_std.where(rolling_std > 0)
+
+        # Trigger on elevated SVIX followed by a decline
+        df["trigger"] = (z_score.shift(1) >= 1.5) & (svix < svix.shift(1))
+
         signals = []
 
         for _, row in df.iterrows():
@@ -65,7 +80,7 @@ class SignalGenerator:
                 signal_date=signal_date,
                 target_execution_date=execution_date,
                 underlying_price_at_signal=row["underlying_price"],
-                target_weight=self._derive_target_weight(row["svix_annualized"]),
+                target_weight=(self._derive_target_weight(row["svix_annualized"]) if row["trigger"] else 0.0),
                 risk_free_rate=row["risk_free_rate"],
                 dividend_yield=row["dividend_yield"],
             )
