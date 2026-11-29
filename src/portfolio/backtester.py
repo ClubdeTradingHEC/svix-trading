@@ -91,17 +91,29 @@ class PortfolioSimulator:
         """
         Chronological event loop that updates cash, position and equity.
 
+        A signal is only known once the market has closed on its signal date, so it cannot trade at that
+        close. Each signal is executed at the next close available in the signals (the next signal's
+        underlying_price_at_signal), and the ledger row is dated on that day. The last signal has no
+        execution price yet and is not executed.
+
         Metrics are stored in self.metrics so the caller can read them.
 
         Args:
-            signals: Alpha signals.
+            signals: Alpha signals (at least two).
 
         Returns:
             Daily ledger with Date, Position_Weight, Cash, Asset_Value,
             Total_Equity and Daily_Return.
         """
 
-        signals = sorted(signals, key=lambda s: s.target_execution_date)
+        signals = sorted(signals, key=lambda s: s.signal_date)
+        if len(signals) < 2:
+            raise ValueError("At least two signals are needed: each signal is executed at the next signal's close.")
+        for s in signals:
+            price = s.underlying_price_at_signal
+            if price is None or np.isnan(price) or price <= 0:
+                raise ValueError(f"Invalid price on signal date {s.signal_date}: {price}")
+
         dt = 1 / self.ann_factor
 
         cash = self.initial_capital
@@ -109,11 +121,8 @@ class PortfolioSimulator:
         prev_equity = self.initial_capital
         ledger = []
 
-        for s in signals:
-            price = s.underlying_price_at_signal
-            if price is None or np.isnan(price) or price <= 0:
-                raise ValueError(f"Invalid price on signal date {s.signal_date}: {price}")
-
+        for s, execution in zip(signals[:-1], signals[1:]):
+            price = execution.underlying_price_at_signal
             asset_value = shares * price
 
             cash += cash * s.risk_free_rate * dt
@@ -133,7 +142,7 @@ class PortfolioSimulator:
 
             position_weight = asset_value / equity if equity > 0 else 0.0
             row = {
-                "Date": s.target_execution_date,
+                "Date": execution.signal_date,
                 "Position_Weight": position_weight,
                 "Cash": cash,
                 "Asset_Value": asset_value,
@@ -146,7 +155,7 @@ class PortfolioSimulator:
             if equity <= 0:
                 logger.warning(
                     "Ruin state reached on %s. Terminating simulation.",
-                    s.target_execution_date,
+                    execution.signal_date,
                 )
                 break
 
@@ -157,7 +166,7 @@ class PortfolioSimulator:
             ignore_index=True,
         )
 
-        avg_rf = float(np.mean([s.risk_free_rate for s in signals])) if signals else 0.0
+        avg_rf = float(np.mean([s.risk_free_rate for s in signals]))
         self.metrics = self._compute_risk_metrics(equity_curve, avg_rf)
         for name, value in self.metrics.items():
             logger.info("%s: %.4f", name, value)
