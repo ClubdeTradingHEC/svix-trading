@@ -4,5 +4,6 @@ Exposes the quantitative strategies leveraging the Martin (2017) bounds and vari
 """
 
 from src.signals.signal_generator import SignalGenerator
+from src.signals.svix_peak import PeakSignalConfig, SVIXPeakSignalGenerator
 
-__all__ = ["SignalGenerator"]
+__all__ = ["SignalGenerator", "PeakSignalConfig", "SVIXPeakSignalGenerator"]

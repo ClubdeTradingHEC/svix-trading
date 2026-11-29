@@ -116,3 +116,41 @@ def test_interpolate_rate_is_linear_and_in_decimal():
 def test_forward_price_formula():
     forward = WRDSOptionLoader._forward_price(100.0, 0.05, 0.01, 365.0)
     assert math.isclose(forward, 100.0 * math.exp(0.04))
+
+
+def test_get_interpolation_chains_widens_window_when_expiries_are_sparse():
+    """2010-2012 case: only a 45-day expiry in the 15-45 day window, but a 17-day expiry exists in 7-65 days."""
+    narrow = _make_expiry_rows("2010-02-20", 45, 1.0)
+    wide = pd.concat([_make_expiry_rows("2010-01-23", 17, 1.0), narrow])
+    calls = []
+
+    def query(date, min_maturity, max_maturity):
+        calls.append((min_maturity, max_maturity))
+        return narrow if min_maturity == 15 else wide
+
+    loader = _make_offline_loader(narrow)
+    loader._query_raw_surface = query
+    chains = loader.get_interpolation_chains(datetime(2010, 1, 6), target_days=30)
+
+    assert calls == [(15, 45), (7, 65)]
+    assert [chain.maturity_days for chain in chains] == [17.0, 45.0]
+
+
+def test_get_interpolation_chains_does_not_widen_when_not_needed():
+    raw = pd.concat([_make_expiry_rows("2025-04-01", 29, 0.0), _make_expiry_rows("2025-04-04", 32, 0.0)])
+    calls = []
+
+    def query(date, min_maturity, max_maturity):
+        calls.append((min_maturity, max_maturity))
+        return raw
+
+    loader = _make_offline_loader(raw)
+    loader._query_raw_surface = query
+    loader.get_interpolation_chains(datetime(2025, 3, 3), target_days=30)
+    assert calls == [(15, 45)]
+
+
+def test_get_interpolation_chains_reports_missing_options():
+    loader = _make_offline_loader(pd.DataFrame())
+    with pytest.raises(ValueError, match="No SPX options found"):
+        loader.get_interpolation_chains(datetime(2010, 1, 4), target_days=30)
